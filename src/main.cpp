@@ -254,6 +254,165 @@ static bool loadSleepFrameBuffer() {
   return true;
 }
 
+#ifdef XTEINK_SD_DIAG
+// ---------------------------------------------------------------------------
+// Boot-time SD read-back diagnostic (compile with -DXTEINK_SD_DIAG only).
+// Stresses the exact read path the EPUB loader uses against the two bundled
+// books (N passes, CRC32 per pass) plus a write/read-back round trip, so we
+// can tell whether the device-side SPI reads are corrupting data, and whether
+// lowering the SPI clock changes the outcome. Prints to serial; runs once per
+// boot before the UI.
+// ---------------------------------------------------------------------------
+#include <SdFat.h>
+
+// SD pins as observed at runtime on the X4 (log: cs=12 sclk=8 miso=7 mosi=10).
+#define SDDG_CS 12
+#define SDDG_SCLK 8
+#define SDDG_MISO 7
+#define SDDG_MOSI 10
+
+static uint32_t sDiagBaseline = 0;
+static bool sReinitTried = false;
+static bool sCardDead = false;  // set once the reinit attempt fails
+
+static uint32_t crc32Step(uint32_t crc, uint8_t b) {
+  crc ^= b;
+  for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  return crc;
+}
+
+static void trySdReinit(const char* path, uint32_t baseline) {
+  if (sReinitTried) return;
+  sReinitTried = true;
+  LOG_INF("SDDG", "trying SPI soft-reset (fresh SdFs on the wedged card)...");
+  SPI.begin(SDDG_SCLK, SDDG_MISO, SDDG_MOSI, SDDG_CS);
+  SdFs fresh;
+  const bool revived = fresh.begin(SDDG_CS, 20000000UL);
+  LOG_INF("SDDG", "re-init %s", revived
+              ? "REVIVED: card answers CMD0/ACMD41 again"
+              : "NO REVIVAL: still dead without power cycle");
+  if (!revived) sCardDead = true;
+  if (revived) {
+    FsFile nf = fresh.open(path, O_RDONLY);
+    if (!nf) {
+      LOG_ERR("SDDG", "revived but cannot open %s", path);
+    } else {
+      uint32_t crc = 0;
+      bool err = false;
+      uint8_t buf2[4096];
+      int n = 0;
+      while ((n = nf.read(buf2, sizeof(buf2))) > 0) {
+        for (int i = 0; i < n; ++i) crc = crc32Step(crc, buf2[i]);
+      }
+      if (n < 0) err = true;
+      nf.close();
+      if (err) {
+        LOG_ERR("SDDG", "post-reinit read of %s: FAILED again", path);
+      } else if (baseline == 0) {
+        LOG_INF("SDDG", "post-reinit read of %s: clean, crc=%08x (no baseline)", path, crc);
+      } else {
+        LOG_INF("SDDG", "post-reinit read of %s: %s crc=%08x", path,
+                (crc == baseline) ? "CLEAN" : "MISMATCH", crc);
+      }
+    }
+  }
+}
+
+static void runSdDiag() {
+  LOG_INF("SDDG", "=== SD read-back diagnostic (SPI default %d MHz build) ===", XTEINK_SD_DIAG_HZ);
+  static const char* const kFiles[] = {
+      "/Books/Quick Start Guide - John Schember.epub",
+      "/Books/A short history of nearly everything - Bill Bryson.epub"};
+  constexpr int kSeekPasses = 30;  // single open, seek+read each pass (EPUB loader style)
+  constexpr int kOpenPasses = 10;  // fresh open/close each pass
+  static uint8_t buf[4096];
+  for (const char* path : kFiles) {
+    HalFile f;
+    if (!Storage.openFileForRead("SDDG", path, f)) {
+      LOG_ERR("SDDG", "open FAILED: %s", path);
+      continue;
+    }
+    const size_t total = f.size();
+    LOG_INF("SDDG", "-- %s: %u bytes", path, (unsigned)total);
+    for (int pass = 0; pass < kSeekPasses + kOpenPasses; ++pass) {
+      if (sCardDead) break;  // card latched; stop grinding failure passes
+      if (pass == kSeekPasses) {
+        f.close();
+        if (!Storage.openFileForRead("SDDG", path, f)) {
+          LOG_ERR("SDDG", "reopen FAILED at pass %d", pass);
+          break;
+        }
+      }
+      uint32_t crc = 0;
+      size_t rd = 0;
+      bool err = false;
+      f.seek(0);
+      while (rd < total) {
+        const int n = f.read(buf, sizeof(buf));
+        if (n <= 0) {
+          LOG_ERR("SDDG", "read FAIL %s pass %d @ %u (n=%d)", path, pass, (unsigned)rd, n);
+          trySdReinit(path, sDiagBaseline);
+          err = true;
+          break;  // card is dead (or not); no point grinding the rest of the passes
+        }
+        for (int i = 0; i < n; ++i) crc = crc32Step(crc, buf[i]);
+        rd += (size_t)n;
+      }
+      if (!err && rd == total) {
+        if (pass == 0) {
+          sDiagBaseline = crc;
+          LOG_INF("SDDG", "  pass 0 ok crc=%08x (baseline)", crc);
+        } else {
+          LOG_INF("SDDG", "  pass %d %s crc=%08x", pass, (crc == sDiagBaseline) ? "ok" : "MISMATCH", crc);
+        }
+      } else if (!err) {
+        LOG_ERR("SDDG", "short read %s pass %d: %u/%u", path, pass, (unsigned)rd, (unsigned)total);
+      }
+    }
+    f.close();
+    if (sCardDead) {  // skip the rest: every remaining op will fail the same way
+      LOG_INF("SDDG", "card latched -- skipping remaining files and write test");
+      break;
+    }
+  }
+  // Write/read-back round trip (mirrors the state.json corruption reports)
+  HalFile w;
+  if (!Storage.openFileForWrite("SDDG", "/.crosspoint/sd_diag_test.bin", w)) {
+    LOG_ERR("SDDG", "write open FAILED");
+  } else {
+    uint8_t pat[512];
+    for (int i = 0; i < 512; ++i) pat[i] = (uint8_t)(i * 7 + 13);
+    bool allOk = true;
+    for (int i = 0; i < 50 && allOk; ++i) {
+      if (w.write(pat, sizeof(pat)) != sizeof(pat)) {
+        LOG_ERR("SDDG", "write FAIL iter %d", i);
+        allOk = false;
+        break;
+      }
+    }
+    w.close();
+    if (allOk) {
+      HalFile r;
+      if (!Storage.openFileForRead("SDDG", "/.crosspoint/sd_diag_test.bin", r)) {
+        LOG_ERR("SDDG", "readback open FAILED");
+      } else {
+        uint8_t chk[512];
+        int bad = 0;
+        while (r.read(chk, sizeof(chk)) == (int)sizeof(chk)) {
+          for (int i = 0; i < 512; ++i) {
+            if (chk[i] != pat[i]) ++bad;
+          }
+        }
+        r.close();
+        LOG_INF("SDDG", "write/readback: %d corrupt bytes across 25600", bad);
+      }
+    }
+    Storage.remove("/.crosspoint/sd_diag_test.bin");
+  }
+  LOG_INF("SDDG", "=== diagnostic complete ===");
+}
+#endif
+
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
@@ -406,6 +565,10 @@ void setup() {
   }
 
   HalSystem::checkPanic();
+
+#ifdef XTEINK_SD_DIAG
+  runSdDiag();
+#endif
 
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
