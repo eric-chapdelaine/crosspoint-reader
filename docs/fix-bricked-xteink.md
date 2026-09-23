@@ -4,7 +4,7 @@
 
 This guide covers installing CrossPoint on an Xteink that's bricked, or stuck on firmware with no path to flash a replacement. It works by writing firmware directly to the SPI flash chip with an external programmer, bypassing the ESP32-C3 entirely.
 
-If your device isn't USB-locked, flash it over USB instead — it's safer and much less invasive. What follows should only be a last resort.
+If your device isn't USB-locked, flash it over USB instead — it's safer and much less invasive. See [x4-flashing-and-recovery.md](./x4-flashing-and-recovery.md) for the everyday USB flashing path, layout, and recovery recipes. What follows should only be a last resort.
 
 *Example: a device stuck on Biscuit firmware, unresponsive to a normal USB flash.*
 
