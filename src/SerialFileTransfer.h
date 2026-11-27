@@ -14,7 +14,8 @@
 //
 //   CMD:PING                  -> PONG
 //   CMD:LIST                  -> LIST_BEGIN / <name>\t<size> / LIST_END
-//   CMD:PUT <bytes> <name>    -> OK <name> <bytes> <crc32> | ERR <reason>
+//   CMD:PUT <bytes> <name>    -> READY <name>, then ACK <stored> per chunk,
+//                                then OK <name> <bytes> <crc32> | ERR <reason>
 //   CMD:DEL <name>            -> OK <name> | ERR <reason>
 //
 // A host holding the port open keeps the device awake (see hostAttached), so a

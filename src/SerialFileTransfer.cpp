@@ -97,9 +97,11 @@ void putFile(long size, const String& name) {
     return;
   }
 
-  // Standard CRC-32 (init 0xFFFFFFFF, final inversion) so the host can prove no
-  // byte was dropped by the CDC queue instead of trusting the size alone.
-  uint32_t crc = 0xFFFFFFFF;
+  // esp_rom_crc32_le already applies the pre/post inversion of standard CRC-32,
+  // so a zero seed and no final flip reproduces zlib.crc32() on the host. Getting
+  // this wrong makes every transfer look corrupt while the bytes are fine.
+  uint32_t crc = 0;
+  reply("READY %s", name.c_str());
   size_t remaining = static_cast<size_t>(size);
   while (remaining > 0) {
     const size_t want = remaining < CHUNK_BYTES ? remaining : CHUNK_BYTES;
@@ -118,9 +120,13 @@ void putFile(long size, const String& name) {
     }
     crc = esp_rom_crc32_le(crc, chunk, want);
     remaining -= want;
+    // Acknowledge each chunk: the host sends the next one only after this, which
+    // is what keeps the 256-byte RX queue from overflowing and silently dropping
+    // bytes (HWCDC.cpp:226-235).
+    reply("ACK %zu", static_cast<size_t>(size) - remaining);
   }
   file.close();
-  reply("OK %s %zu %08x", name.c_str(), static_cast<size_t>(size), static_cast<unsigned>(crc ^ 0xFFFFFFFF));
+  reply("OK %s %zu %08x", name.c_str(), static_cast<size_t>(size), static_cast<unsigned>(crc));
 }
 
 void deleteFile(const String& name) {
