@@ -741,6 +741,10 @@ void setup() {
   allowSleepAt = millis() + 2000;
 }
 
+// A host that stops reading the CDC port must not wedge the main loop; 48 KB takes
+// under 100 ms to drain, so this only ever triggers on a stalled or dead reader.
+constexpr unsigned long SCREENSHOT_SEND_TIMEOUT_MS = 5000;
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -792,8 +796,23 @@ void loop() {
         const uint32_t bufferSize = display.getBufferSize();
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
         uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
-        logSerial.printf("SCREENSHOT_END\n");
+        // HWCDC::write returns short when the host stops draining, so keep pushing until
+        // the frame is out. The deadline keeps a stalled host from holding the loop here.
+        size_t sent = 0;
+        const unsigned long start = millis();
+        while (sent < bufferSize && millis() - start < SCREENSHOT_SEND_TIMEOUT_MS) {
+          const size_t written = logSerial.write(buf + sent, bufferSize - sent);
+          sent += written;
+          if (written == 0) {
+            delay(1);
+          }
+        }
+        // Only a complete frame gets the trailer: a host cannot tell a truncated buffer
+        // from a whole screen otherwise. A failure needs no trailer of its own, since the
+        // host that caused it is by definition not reading.
+        if (sent == bufferSize) {
+          logSerial.printf("SCREENSHOT_END\n");
+        }
       } else {
         serial_transfer::handleCommand(cmd);
       }
