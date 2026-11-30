@@ -12,11 +12,18 @@
 // Protocol: one ASCII command line in, one or more ASCII lines out. Binary
 // payloads follow the command line as raw bytes, never framed.
 //
-//   CMD:PING                  -> PONG
-//   CMD:LIST                  -> LIST_BEGIN / <name>\t<size> / LIST_END
-//   CMD:PUT <bytes> <name>    -> READY <name>, then ACK <stored> per chunk,
-//                                then OK <name> <bytes> <crc32> | ERR <reason>
-//   CMD:DEL <name>            -> OK <name> | ERR <reason>
+// Names are relative paths under /Books: "book.epub", or
+// "course/lesson.epub" for a file in a subfolder. Uploading into a missing
+// folder creates it.
+//
+//   CMD:PING                        -> PONG
+//   CMD:LIST                        -> LIST_BEGIN / <path>\t<size> / LIST_END
+//   CMD:PUT <bytes> <path>          -> READY <path>, then ACK <stored> per
+//                                      chunk, then OK <path> <bytes> <crc32>
+//                                      | ERR <reason>
+//   CMD:DEL <path>                  -> OK <path> | ERR <reason>
+//   CMD:MKDIR <path>                -> OK <path> | ERR <reason>
+//   CMD:RMDIR <path>                -> OK <path> | ERR <reason> (empty dirs only)
 //
 // A host holding the port open keeps the device awake (see hostAttached), so a
 // docked reader can be topped up at any time instead of only on the plug-in
