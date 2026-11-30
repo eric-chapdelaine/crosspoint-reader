@@ -114,7 +114,10 @@ void listDir(const String& rel, uint8_t depth, size_t& listed) {
     if (entryName[0] == '\0' || entryName[0] == '.') continue;
 
     const String child = rel.isEmpty() ? String(entryName) : rel + "/" + entryName;
-    if (child.length() > MAX_NAME_BYTES) continue;
+    // Only the reply buffer bounds a listed name. MAX_NAME_BYTES bounds what an
+    // upload may name, and existing books can exceed it (copied onto the card),
+    // so applying it here would make them look deleted.
+    if (child.length() >= sizeof(entryName)) continue;
     if (isDir) {
       if (depth >= MAX_LIST_DEPTH) continue;
       // SdFat's iterator cannot be used while a child directory is open, so
